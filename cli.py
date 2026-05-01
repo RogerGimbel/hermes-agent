@@ -86,6 +86,7 @@ from hermes_cli.browser_connect import (
     try_launch_chrome_debug,
 )
 from hermes_cli.env_loader import load_hermes_dotenv
+from hermes_cli.goal_commands import handle_goal_command
 from utils import base_url_host_matches
 
 _hermes_home = get_hermes_home()
@@ -6449,6 +6450,19 @@ class HermesCLI:
                 # No active run — treat as a normal next-turn message.
                 self._pending_input.put(payload)
                 _cprint(f"  No agent running; queued as next turn: {payload[:80]}{'...' if len(payload) > 80 else ''}")
+        elif canonical == "goal":
+            parts = cmd_original.split(None, 1)
+            payload = parts[1].strip() if len(parts) > 1 else ""
+            try:
+                if self._session_db and self.session_id:
+                    self._session_db.create_session(
+                        session_id=self.session_id,
+                        source="cli",
+                        model=self.model,
+                    )
+                _cprint("  " + handle_goal_command(self._session_db, self.session_id, payload))
+            except Exception as exc:
+                _cprint(f"  Goal command failed: {exc}")
         elif canonical == "skin":
             self._handle_skin_command(cmd_original)
         elif canonical == "voice":

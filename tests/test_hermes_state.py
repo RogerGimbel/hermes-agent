@@ -4,7 +4,7 @@ import time
 import pytest
 from pathlib import Path
 
-from hermes_state import SessionDB
+from hermes_state import SCHEMA_VERSION, SessionDB
 
 
 @pytest.fixture()
@@ -134,6 +134,49 @@ class TestSessionLifecycle:
 
         child = db.get_session("child")
         assert child["parent_session_id"] == "parent"
+
+
+# =========================================================================
+# Session goals
+# =========================================================================
+
+class TestSessionGoals:
+    def test_set_and_get_active_goal(self, db):
+        db.create_session(session_id="s1", source="cli")
+        assert db.set_session_goal("s1", "Ship goal support") is True
+
+        goal = db.get_session_goal("s1")
+        assert goal is not None
+        assert goal["session_id"] == "s1"
+        assert goal["objective"] == "Ship goal support"
+        assert goal["status"] == "active"
+        assert isinstance(goal["created_at"], float)
+        assert isinstance(goal["updated_at"], float)
+
+    def test_update_goal_status_hides_inactive_by_default(self, db):
+        db.create_session(session_id="s1", source="cli")
+        db.set_session_goal("s1", "Document rollout")
+
+        assert db.update_session_goal_status("s1", "paused") is True
+        assert db.get_session_goal("s1") is None
+        paused = db.get_session_goal("s1", include_inactive=True)
+        assert paused["status"] == "paused"
+        assert paused["ended_at"] is None
+
+    def test_complete_goal_sets_ended_at(self, db):
+        db.create_session(session_id="s1", source="cli")
+        db.set_session_goal("s1", "Finish task")
+        assert db.update_session_goal_status("s1", "completed") is True
+
+        goal = db.get_session_goal("s1", include_inactive=True)
+        assert goal["status"] == "completed"
+        assert isinstance(goal["ended_at"], float)
+
+    def test_clear_goal_deletes_goal(self, db):
+        db.create_session(session_id="s1", source="cli")
+        db.set_session_goal("s1", "Temporary goal")
+        assert db.clear_session_goal("s1") is True
+        assert db.get_session_goal("s1", include_inactive=True) is None
 
 
 # =========================================================================
@@ -1312,11 +1355,12 @@ class TestSchemaInit:
         assert "sessions" in tables
         assert "messages" in tables
         assert "schema_version" in tables
+        assert "session_goals" in tables
 
     def test_schema_version(self, db):
         cursor = db._conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()[0]
-        assert version == 11
+        assert version == SCHEMA_VERSION
 
     def test_title_column_exists(self, db):
         """Verify the title column was created in the sessions table."""
@@ -1372,12 +1416,12 @@ class TestSchemaInit:
         conn.commit()
         conn.close()
 
-        # Open with SessionDB — should migrate to v9
+        # Open with SessionDB — should migrate to current schema
         migrated_db = SessionDB(db_path=db_path)
 
         # Verify migration
         cursor = migrated_db._conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()[0] == 11
+        assert cursor.fetchone()[0] == SCHEMA_VERSION
 
         # Verify title column exists and is NULL for existing sessions
         session = migrated_db.get_session("existing")
@@ -1396,6 +1440,79 @@ class TestSchemaInit:
         assert session["title"] == "Migrated Title"
 
         migrated_db.close()
+
+    def test_migration_from_v11_creates_session_goals_table(self, tmp_path):
+        """Legacy v11 databases gain session_goals and bump to current schema."""
+        import sqlite3
+
+        db_path = tmp_path / "migrate_v11_goals.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.executescript("""
+            CREATE TABLE schema_version (version INTEGER NOT NULL);
+            INSERT INTO schema_version (version) VALUES (11);
+
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                user_id TEXT,
+                model TEXT,
+                model_config TEXT,
+                system_prompt TEXT,
+                parent_session_id TEXT,
+                started_at REAL NOT NULL,
+                ended_at REAL,
+                end_reason TEXT,
+                message_count INTEGER DEFAULT 0,
+                tool_call_count INTEGER DEFAULT 0,
+                input_tokens INTEGER DEFAULT 0,
+                output_tokens INTEGER DEFAULT 0,
+                cache_read_tokens INTEGER DEFAULT 0,
+                cache_write_tokens INTEGER DEFAULT 0,
+                reasoning_tokens INTEGER DEFAULT 0,
+                billing_provider TEXT,
+                billing_base_url TEXT,
+                billing_mode TEXT,
+                estimated_cost_usd REAL,
+                actual_cost_usd REAL,
+                cost_status TEXT,
+                cost_source TEXT,
+                pricing_version TEXT,
+                title TEXT,
+                api_call_count INTEGER DEFAULT 0,
+                FOREIGN KEY (parent_session_id) REFERENCES sessions(id)
+            );
+        """)
+        conn.execute(
+            "INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)",
+            ("existing-v11", "telegram", 1000.0),
+        )
+        conn.commit()
+        conn.close()
+
+        migrated_db = SessionDB(db_path=db_path)
+        try:
+            cursor = migrated_db._conn.execute("SELECT version FROM schema_version")
+            assert cursor.fetchone()[0] == SCHEMA_VERSION
+
+            cursor = migrated_db._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='session_goals'"
+            )
+            assert cursor.fetchone() is not None
+
+            session = migrated_db.get_session("existing-v11")
+            assert session is not None
+            assert session["source"] == "telegram"
+
+            migrated_db.set_session_goal(
+                session_id="existing-v11",
+                objective="finish migration hardening",
+            )
+            goal = migrated_db.get_session_goal("existing-v11")
+            assert goal is not None
+            assert goal["objective"] == "finish migration hardening"
+            assert goal["status"] == "active"
+        finally:
+            migrated_db.close()
 
     def test_reconciliation_adds_missing_columns(self, tmp_path):
         """Columns present in SCHEMA_SQL but missing from the live table
@@ -2481,7 +2598,7 @@ class TestFTS5ToolCallMigration:
                 "SELECT version FROM schema_version LIMIT 1"
             ).fetchone()
             version = row["version"] if hasattr(row, "keys") else row[0]
-            assert version == 11
+            assert version == SCHEMA_VERSION
         finally:
             session_db.close()
 

@@ -33,7 +33,7 @@ T = TypeVar("T")
 
 DEFAULT_DB_PATH = get_hermes_home() / "state.db"
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -94,10 +94,24 @@ CREATE TABLE IF NOT EXISTS state_meta (
     value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS session_goals (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    objective TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    ended_at REAL,
+    input_tokens INTEGER DEFAULT 0,
+    output_tokens INTEGER DEFAULT 0,
+    api_call_count INTEGER DEFAULT 0,
+    last_error TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source);
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, timestamp);
+CREATE INDEX IF NOT EXISTS idx_session_goals_status ON session_goals(status, updated_at DESC);
 """
 
 FTS_SQL = """
@@ -703,6 +717,129 @@ class SessionDB:
             )
             row = cursor.fetchone()
         return dict(row) if row else None
+
+    # =========================================================================
+    # Session goals
+    # =========================================================================
+
+    VALID_GOAL_STATUSES = frozenset({"active", "paused", "completed", "budget_limited"})
+
+    def set_session_goal(self, session_id: str, objective: str) -> bool:
+        """Create or replace the persistent goal for a session."""
+        objective = re.sub(r"\s+", " ", (objective or "")).strip()
+        if not objective:
+            raise ValueError("Goal objective cannot be empty")
+        now = time.time()
+
+        def _do(conn):
+            cursor = conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+            if cursor.fetchone() is None:
+                return 0
+            conn.execute(
+                """INSERT INTO session_goals
+                   (session_id, objective, status, created_at, updated_at, ended_at,
+                    input_tokens, output_tokens, api_call_count, last_error)
+                   VALUES (?, ?, 'active', ?, ?, NULL, 0, 0, 0, NULL)
+                   ON CONFLICT(session_id) DO UPDATE SET
+                     objective = excluded.objective,
+                     status = 'active',
+                     updated_at = excluded.updated_at,
+                     ended_at = NULL,
+                     last_error = NULL""",
+                (session_id, objective, now, now),
+            )
+            return 1
+
+        return bool(self._execute_write(_do))
+
+    def get_session_goal(
+        self,
+        session_id: str,
+        *,
+        include_inactive: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Return a session goal dict, or None.
+
+        By default only active goals are returned. Pass include_inactive=True
+        for command/status views that need paused/completed/budget-limited state.
+        """
+        if include_inactive:
+            sql = "SELECT * FROM session_goals WHERE session_id = ?"
+            params = (session_id,)
+        else:
+            sql = "SELECT * FROM session_goals WHERE session_id = ? AND status = 'active'"
+            params = (session_id,)
+        with self._lock:
+            cursor = self._conn.execute(sql, params)
+            row = cursor.fetchone()
+        return dict(row) if row else None
+
+    def update_session_goal_status(
+        self,
+        session_id: str,
+        status: str,
+        *,
+        last_error: Optional[str] = None,
+    ) -> bool:
+        """Update a session goal status.
+
+        Terminal statuses (completed, budget_limited) set ended_at. Paused keeps
+        ended_at NULL so resume can reactivate the same goal.
+        """
+        status = (status or "").strip().lower()
+        if status not in self.VALID_GOAL_STATUSES:
+            raise ValueError(f"Invalid goal status: {status}")
+        now = time.time()
+        ended_at = now if status in {"completed", "budget_limited"} else None
+
+        def _do(conn):
+            cursor = conn.execute(
+                """UPDATE session_goals
+                   SET status = ?, updated_at = ?, ended_at = ?, last_error = ?
+                   WHERE session_id = ?""",
+                (status, now, ended_at, last_error, session_id),
+            )
+            return cursor.rowcount
+
+        return self._execute_write(_do) > 0
+
+    def add_session_goal_usage(
+        self,
+        session_id: str,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        api_call_count: int = 0,
+    ) -> None:
+        """Accumulate lightweight usage counters against the current goal."""
+        input_tokens = max(0, int(input_tokens or 0))
+        output_tokens = max(0, int(output_tokens or 0))
+        api_call_count = max(0, int(api_call_count or 0))
+        if input_tokens == 0 and output_tokens == 0 and api_call_count == 0:
+            return
+
+        def _do(conn):
+            conn.execute(
+                """UPDATE session_goals
+                   SET input_tokens = COALESCE(input_tokens, 0) + ?,
+                       output_tokens = COALESCE(output_tokens, 0) + ?,
+                       api_call_count = COALESCE(api_call_count, 0) + ?,
+                       updated_at = ?
+                   WHERE session_id = ? AND status = 'active'""",
+                (input_tokens, output_tokens, api_call_count, time.time(), session_id),
+            )
+
+        self._execute_write(_do)
+
+    def clear_session_goal(self, session_id: str) -> bool:
+        """Delete the goal for a session."""
+        def _do(conn):
+            cursor = conn.execute(
+                "DELETE FROM session_goals WHERE session_id = ?", (session_id,)
+            )
+            return cursor.rowcount
+
+        return self._execute_write(_do) > 0
 
     def resolve_session_id(self, session_id_or_prefix: str) -> Optional[str]:
         """Resolve an exact or uniquely prefixed session ID to the full ID.

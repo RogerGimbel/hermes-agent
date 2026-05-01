@@ -39,6 +39,7 @@ from typing import Dict, Optional, Any, List
 # preserving the established test-patch surface.
 from agent.account_usage import fetch_account_usage, render_account_usage_lines
 from hermes_cli.config import cfg_get
+from hermes_cli.goal_commands import handle_goal_command
 
 # --- Agent cache tuning ---------------------------------------------------
 # Bounds the per-session AIAgent cache to prevent unbounded growth in
@@ -4161,6 +4162,10 @@ class GatewayRunner:
             if _cmd_def_inner and _cmd_def_inner.name == "agents":
                 return await self._handle_agents_command(event)
 
+            # /goal is state-only and should never interrupt a running agent.
+            if _cmd_def_inner and _cmd_def_inner.name == "goal":
+                return await self._handle_goal_command(event)
+
             # /background must bypass the running-agent guard — it starts a
             # parallel task and must never interrupt the active conversation.
             # /btw is an alias of /background and resolves to the same canonical
@@ -4387,6 +4392,9 @@ class GatewayRunner:
 
         if canonical == "agents":
             return await self._handle_agents_command(event)
+
+        if canonical == "goal":
+            return await self._handle_goal_command(event)
 
         if canonical == "restart":
             return await self._handle_restart_command(event)
@@ -6030,6 +6038,31 @@ class GatewayRunner:
         ]
 
         return "\n".join(lines)
+
+    async def _handle_goal_command(self, event: MessageEvent) -> str:
+        """Handle /goal and /goals in gateway sessions."""
+        source = event.source
+        session_entry = self.session_store.get_or_create_session(source)
+        session_id = session_entry.session_id
+        if self._session_db:
+            try:
+                model, _runtime = self._resolve_session_agent_runtime(
+                    source=source,
+                    session_key=session_entry.session_key,
+                    user_config=self.config if isinstance(self.config, dict) else None,
+                )
+                self._session_db.create_session(
+                    session_id=session_id,
+                    source=source.platform.value if source and source.platform else "gateway",
+                    model=model,
+                )
+            except Exception:
+                pass
+        return handle_goal_command(
+            self._session_db,
+            session_id,
+            event.get_command_args().strip(),
+        )
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
         """Handle /status command."""

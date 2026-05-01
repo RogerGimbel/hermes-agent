@@ -91,6 +91,7 @@ OpenAI = _OpenAIProxy()
 # Load .env from ~/.hermes/.env first, then project root as dev fallback.
 # User-managed env files should override stale shell exports on restart.
 from hermes_cli.env_loader import load_hermes_dotenv
+from hermes_cli.goal_commands import build_active_goal_context
 from hermes_cli.timeouts import (
     get_provider_request_timeout,
     get_provider_stale_timeout,
@@ -10660,6 +10661,9 @@ class AIAgent:
                             _injections.append(_fenced)
                     if _plugin_user_context:
                         _injections.append(_plugin_user_context)
+                    _goal_context = build_active_goal_context(self._session_db, self.session_id)
+                    if _goal_context:
+                        _injections.append(_goal_context)
                     if _injections:
                         _base = api_msg.get("content", "")
                         if isinstance(_base, str):
@@ -11496,6 +11500,12 @@ class AIAgent:
                                     billing_mode="subscription_included"
                                     if cost_result.status == "included" else None,
                                     model=self.model,
+                                    api_call_count=1,
+                                )
+                                self._session_db.add_session_goal_usage(
+                                    self.session_id,
+                                    input_tokens=canonical_usage.input_tokens,
+                                    output_tokens=canonical_usage.output_tokens,
                                     api_call_count=1,
                                 )
                             except Exception:
