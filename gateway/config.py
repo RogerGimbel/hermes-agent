@@ -11,6 +11,7 @@ Handles loading and validating configuration for:
 import logging
 import os
 import json
+import re
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Any, Callable
@@ -667,7 +668,7 @@ def load_gateway_config() -> GatewayConfig:
                         existing = {}
                     # Deep-merge extra dicts so gateway.json defaults survive
                     merged_extra = {**existing.get("extra", {}), **plat_block.get("extra", {})}
-                    if plat_name == Platform.SLACK.value and "enabled" in plat_block:
+                    if plat_name in (Platform.SLACK.value, Platform.DISCORD.value) and "enabled" in plat_block:
                         merged_extra["_enabled_explicit"] = True
                     merged = {**existing, **plat_block}
                     if merged_extra:
@@ -726,7 +727,7 @@ def load_gateway_config() -> GatewayConfig:
                 if not isinstance(extra, dict):
                     extra = {}
                     plat_data["extra"] = extra
-                if plat == Platform.SLACK and enabled_was_explicit:
+                if plat in (Platform.SLACK, Platform.DISCORD) and enabled_was_explicit:
                     extra["_enabled_explicit"] = True
                 extra.update(bridged)
 
@@ -988,16 +989,106 @@ def _validate_gateway_config(config: "GatewayConfig") -> None:
                 pconfig.enabled = False
 
 
+def _profile_name_from_hermes_home() -> Optional[str]:
+    """Return the active profile name when HERMES_HOME points at profiles/<name>."""
+    try:
+        home = get_hermes_home().expanduser().resolve()
+    except Exception:
+        home = Path(os.getenv("HERMES_HOME", "")).expanduser()
+    if home.parent.name != "profiles":
+        return None
+    return home.name or None
+
+
+def _profile_specific_telegram_env_name(profile_name: Optional[str]) -> str:
+    """Map a Hermes profile to its dedicated Telegram token env var."""
+    if not profile_name:
+        return "HERMES_TELEGRAM_BOT_TOKEN"
+    normalized = re.sub(r"[^A-Za-z0-9]+", "_", profile_name).strip("_").upper()
+    return f"{normalized}_TELEGRAM_BOT_TOKEN" if normalized else "HERMES_TELEGRAM_BOT_TOKEN"
+
+
+def _env_file_defines_nonempty_key(home: Path, key: str) -> bool:
+    """Return true if HERMES_HOME/.env explicitly defines a non-empty key.
+
+    This is intentionally a lightweight text check so profile-scoped .env tokens
+    can opt into generic TELEGRAM_BOT_TOKEN without logging or exposing values.
+    """
+    env_path = home / ".env"
+    if not env_path.exists():
+        return False
+    try:
+        lines = env_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    pattern = re.compile(rf"^\s*(?:export\s+)?{re.escape(key)}\s*=\s*(.*)$")
+    for line in lines:
+        match = pattern.match(line)
+        if not match:
+            continue
+        value = match.group(1).strip().strip('"').strip("'")
+        return bool(value)
+    return False
+
+
+def _resolve_telegram_env_token() -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Resolve Telegram token env overrides with profile lane isolation.
+
+    Default Hermes may use HERMES_TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKEN.
+    Named profiles prefer <PROFILE>_TELEGRAM_BOT_TOKEN and only accept generic
+    TELEGRAM_BOT_TOKEN when the profile's own .env explicitly defines it. This
+    prevents shared launchd env vars (for example Winston's token) from silently
+    enabling Telegram in another profile.
+    """
+    profile_name = _profile_name_from_hermes_home()
+    profile_env = _profile_specific_telegram_env_name(profile_name)
+    profile_token = os.getenv(profile_env)
+    if profile_token:
+        return profile_token, profile_env, profile_name
+
+    generic_token = os.getenv("TELEGRAM_BOT_TOKEN")
+    if not generic_token:
+        return None, None, profile_name
+
+    if profile_name is None:
+        default_token = os.getenv("HERMES_TELEGRAM_BOT_TOKEN")
+        if default_token:
+            return default_token, "HERMES_TELEGRAM_BOT_TOKEN", profile_name
+        return generic_token, "TELEGRAM_BOT_TOKEN", profile_name
+
+    if os.getenv("HERMES_ALLOW_INHERITED_TELEGRAM_BOT_TOKEN", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return generic_token, "TELEGRAM_BOT_TOKEN", profile_name
+
+    try:
+        home = get_hermes_home().expanduser().resolve()
+    except Exception:
+        home = Path(os.getenv("HERMES_HOME", "")).expanduser()
+    if _env_file_defines_nonempty_key(home, "TELEGRAM_BOT_TOKEN"):
+        return generic_token, "TELEGRAM_BOT_TOKEN", profile_name
+
+    logger.warning(
+        "Ignoring inherited TELEGRAM_BOT_TOKEN for Hermes profile '%s'. "
+        "Set %s or define TELEGRAM_BOT_TOKEN in that profile's .env to enable Telegram.",
+        profile_name,
+        profile_env,
+    )
+    return None, None, profile_name
+
+
 def _apply_env_overrides(config: GatewayConfig) -> None:
     """Apply environment variable overrides to config."""
     
     # Telegram
-    telegram_token = os.getenv("TELEGRAM_BOT_TOKEN")
+    telegram_token, telegram_source, telegram_profile = _resolve_telegram_env_token()
     if telegram_token:
         if Platform.TELEGRAM not in config.platforms:
             config.platforms[Platform.TELEGRAM] = PlatformConfig()
         config.platforms[Platform.TELEGRAM].enabled = True
         config.platforms[Platform.TELEGRAM].token = telegram_token
+    elif telegram_profile and Platform.TELEGRAM in config.platforms:
+        telegram_config = config.platforms[Platform.TELEGRAM]
+        if telegram_config.enabled and not (telegram_config.token and telegram_config.token.strip()):
+            telegram_config.enabled = False
     
     # Reply threading mode for Telegram (off/first/all)
     telegram_reply_mode = os.getenv("TELEGRAM_REPLY_TO_MODE", "").lower()
@@ -1027,7 +1118,15 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
     if discord_token:
         if Platform.DISCORD not in config.platforms:
             config.platforms[Platform.DISCORD] = PlatformConfig()
-        config.platforms[Platform.DISCORD].enabled = True
+            config.platforms[Platform.DISCORD].enabled = True
+        else:
+            discord_config = config.platforms[Platform.DISCORD]
+            enabled_was_explicit = bool(discord_config.extra.pop("_enabled_explicit", False))
+            if not discord_config.enabled and not enabled_was_explicit:
+                # Env-only setup should still work, but an explicit
+                # discord.enabled/platforms.discord.enabled false must keep
+                # the gateway adapter disabled even if launchd exports a token.
+                discord_config.enabled = True
         config.platforms[Platform.DISCORD].token = discord_token
     
     discord_home = os.getenv("DISCORD_HOME_CHANNEL")

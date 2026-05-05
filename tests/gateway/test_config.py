@@ -268,6 +268,106 @@ class TestLoadGatewayConfig:
         assert config.platforms[Platform.API_SERVER].enabled is False
         assert Platform.API_SERVER not in config.get_connected_platforms()
 
+    def test_explicit_disabled_discord_is_not_enabled_by_env_token(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        config_path = hermes_home / "config.yaml"
+        config_path.write_text(
+            "platforms:\n"
+            "  discord:\n"
+            "    enabled: false\n",
+            encoding="utf-8",
+        )
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "discord-token-from-shared-launch-env")
+
+        config = load_gateway_config()
+
+        assert config.platforms[Platform.DISCORD].enabled is False
+        assert config.platforms[Platform.DISCORD].token == "discord-token-from-shared-launch-env"
+        assert Platform.DISCORD not in config.get_connected_platforms()
+
+    def test_explicit_top_level_disabled_discord_is_not_enabled_by_env_token(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        config_path = hermes_home / "config.yaml"
+        config_path.write_text(
+            "discord:\n"
+            "  enabled: false\n",
+            encoding="utf-8",
+        )
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "discord-token-from-shared-launch-env")
+
+        config = load_gateway_config()
+
+        assert config.platforms[Platform.DISCORD].enabled is False
+        assert config.platforms[Platform.DISCORD].token == "discord-token-from-shared-launch-env"
+        assert Platform.DISCORD not in config.get_connected_platforms()
+
+    def test_default_home_can_use_hermes_specific_telegram_env_token(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text("{}\n", encoding="utf-8")
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "winston-token-from-shared-launch-env")
+        monkeypatch.setenv("HERMES_TELEGRAM_BOT_TOKEN", "hermes-profile-token")
+
+        config = load_gateway_config()
+
+        assert config.platforms[Platform.TELEGRAM].enabled is True
+        assert config.platforms[Platform.TELEGRAM].token == "hermes-profile-token"
+
+    def test_named_profile_ignores_inherited_generic_telegram_env_token(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes" / "profiles" / "oomops"
+        hermes_home.mkdir(parents=True)
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  telegram:\n"
+            "    enabled: true\n",
+            encoding="utf-8",
+        )
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "winston-token-from-shared-launch-env")
+
+        config = load_gateway_config()
+
+        assert config.platforms[Platform.TELEGRAM].enabled is False
+        assert config.platforms[Platform.TELEGRAM].token is None
+        assert Platform.TELEGRAM not in config.get_connected_platforms()
+
+    def test_named_profile_uses_profile_specific_telegram_env_token(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes" / "profiles" / "oomops"
+        hermes_home.mkdir(parents=True)
+        (hermes_home / "config.yaml").write_text("{}\n", encoding="utf-8")
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "winston-token-from-shared-launch-env")
+        monkeypatch.setenv("OOMOPS_TELEGRAM_BOT_TOKEN", "marine-desk-token")
+
+        config = load_gateway_config()
+
+        assert config.platforms[Platform.TELEGRAM].enabled is True
+        assert config.platforms[Platform.TELEGRAM].token == "marine-desk-token"
+
+    def test_named_profile_allows_generic_telegram_token_from_profile_env_file(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes" / "profiles" / "rogue"
+        hermes_home.mkdir(parents=True)
+        (hermes_home / "config.yaml").write_text("{}\n", encoding="utf-8")
+        (hermes_home / ".env").write_text("TELEGRAM_BOT_TOKEN=rogue-token\n", encoding="utf-8")
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "rogue-token")
+
+        config = load_gateway_config()
+
+        assert config.platforms[Platform.TELEGRAM].enabled is True
+        assert config.platforms[Platform.TELEGRAM].token == "rogue-token"
+
     def test_bridges_quoted_false_session_notify_from_config_yaml(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
