@@ -668,7 +668,7 @@ def load_gateway_config() -> GatewayConfig:
                         existing = {}
                     # Deep-merge extra dicts so gateway.json defaults survive
                     merged_extra = {**existing.get("extra", {}), **plat_block.get("extra", {})}
-                    if plat_name in (Platform.SLACK.value, Platform.DISCORD.value) and "enabled" in plat_block:
+                    if plat_name in (Platform.TELEGRAM.value, Platform.SLACK.value, Platform.DISCORD.value) and "enabled" in plat_block:
                         merged_extra["_enabled_explicit"] = True
                     merged = {**existing, **plat_block}
                     if merged_extra:
@@ -727,7 +727,7 @@ def load_gateway_config() -> GatewayConfig:
                 if not isinstance(extra, dict):
                     extra = {}
                     plat_data["extra"] = extra
-                if plat in (Platform.SLACK, Platform.DISCORD) and enabled_was_explicit:
+                if plat in (Platform.TELEGRAM, Platform.SLACK, Platform.DISCORD) and enabled_was_explicit:
                     extra["_enabled_explicit"] = True
                 extra.update(bridged)
 
@@ -1083,7 +1083,15 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
     if telegram_token:
         if Platform.TELEGRAM not in config.platforms:
             config.platforms[Platform.TELEGRAM] = PlatformConfig()
-        config.platforms[Platform.TELEGRAM].enabled = True
+            config.platforms[Platform.TELEGRAM].enabled = True
+        else:
+            telegram_config = config.platforms[Platform.TELEGRAM]
+            enabled_was_explicit = bool(telegram_config.extra.pop("_enabled_explicit", False))
+            if not telegram_config.enabled and not enabled_was_explicit:
+                # Env-only setup should still work, but an explicit
+                # telegram.enabled/platforms.telegram.enabled false must keep
+                # the gateway adapter disabled even if launchd exports a token.
+                telegram_config.enabled = True
         config.platforms[Platform.TELEGRAM].token = telegram_token
     elif telegram_profile and Platform.TELEGRAM in config.platforms:
         telegram_config = config.platforms[Platform.TELEGRAM]

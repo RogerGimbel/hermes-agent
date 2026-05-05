@@ -321,6 +321,43 @@ class TestLoadGatewayConfig:
         assert config.platforms[Platform.TELEGRAM].enabled is True
         assert config.platforms[Platform.TELEGRAM].token == "hermes-profile-token"
 
+    def test_explicit_platforms_disabled_telegram_is_not_enabled_by_env_token(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  telegram:\n"
+            "    enabled: false\n",
+            encoding="utf-8",
+        )
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "telegram-token-from-shared-launch-env")
+
+        config = load_gateway_config()
+
+        assert config.platforms[Platform.TELEGRAM].enabled is False
+        assert config.platforms[Platform.TELEGRAM].token == "telegram-token-from-shared-launch-env"
+        assert Platform.TELEGRAM not in config.get_connected_platforms()
+
+    def test_explicit_top_level_disabled_telegram_is_not_enabled_by_env_token(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text(
+            "telegram:\n"
+            "  enabled: false\n",
+            encoding="utf-8",
+        )
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "telegram-token-from-shared-launch-env")
+
+        config = load_gateway_config()
+
+        assert config.platforms[Platform.TELEGRAM].enabled is False
+        assert config.platforms[Platform.TELEGRAM].token == "telegram-token-from-shared-launch-env"
+        assert Platform.TELEGRAM not in config.get_connected_platforms()
+
     def test_named_profile_ignores_inherited_generic_telegram_env_token(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / ".hermes" / "profiles" / "oomops"
         hermes_home.mkdir(parents=True)
