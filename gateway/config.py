@@ -1999,6 +1999,16 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
                             entry.name,
                         )
                         continue
+            existing_cfg = config.platforms.get(platform)
+            if (
+                existing_cfg is not None
+                and not existing_cfg.enabled
+                and existing_cfg.extra.get("_enabled_explicit")
+            ):
+                # Plugin platforms may advertise required/env connectivity
+                # (e.g. DISCORD_BOT_TOKEN in a shared Keychain), but an
+                # explicit config disable must win for Telegram-first fleets.
+                continue
             if platform not in config.platforms:
                 config.platforms[platform] = PlatformConfig()
             config.platforms[platform].enabled = True
