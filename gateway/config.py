@@ -1561,23 +1561,32 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
     if api_server_enabled or api_server_key:
         if Platform.API_SERVER not in config.platforms:
             config.platforms[Platform.API_SERVER] = PlatformConfig()
-        config.platforms[Platform.API_SERVER].enabled = True
-        if api_server_key:
-            config.platforms[Platform.API_SERVER].extra["key"] = api_server_key
-        if api_server_cors_origins:
-            origins = [origin.strip() for origin in api_server_cors_origins.split(",") if origin.strip()]
-            if origins:
-                config.platforms[Platform.API_SERVER].extra["cors_origins"] = origins
-        if api_server_port:
-            try:
-                config.platforms[Platform.API_SERVER].extra["port"] = int(api_server_port)
-            except ValueError:
-                pass
-        if api_server_host:
-            config.platforms[Platform.API_SERVER].extra["host"] = api_server_host
-        api_server_model_name = os.getenv("API_SERVER_MODEL_NAME", "")
-        if api_server_model_name:
-            config.platforms[Platform.API_SERVER].extra["model_name"] = api_server_model_name
+        api_server_config = config.platforms[Platform.API_SERVER]
+        api_server_explicit = bool(api_server_config.extra.pop("_enabled_explicit", False))
+        if not api_server_config.enabled and api_server_explicit:
+            # Profile-scoped configs may intentionally disable the API server
+            # while still loading a shared API_SERVER_KEY from Keychain.  Do
+            # not let the shared secret re-enable disabled profiles and make
+            # every profile contend for the default loopback port.
+            pass
+        else:
+            api_server_config.enabled = True
+            if api_server_key:
+                api_server_config.extra["key"] = api_server_key
+            if api_server_cors_origins:
+                origins = [origin.strip() for origin in api_server_cors_origins.split(",") if origin.strip()]
+                if origins:
+                    api_server_config.extra["cors_origins"] = origins
+            if api_server_port:
+                try:
+                    api_server_config.extra["port"] = int(api_server_port)
+                except ValueError:
+                    pass
+            if api_server_host:
+                api_server_config.extra["host"] = api_server_host
+            api_server_model_name = os.getenv("API_SERVER_MODEL_NAME", "")
+            if api_server_model_name:
+                api_server_config.extra["model_name"] = api_server_model_name
 
     # Webhook platform
     webhook_enabled = os.getenv("WEBHOOK_ENABLED", "").lower() in {"true", "1", "yes"}

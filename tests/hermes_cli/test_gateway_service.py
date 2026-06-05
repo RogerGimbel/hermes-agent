@@ -2448,8 +2448,23 @@ class TestProfileArg:
         monkeypatch.setenv("HERMES_HOME", str(profile_dir))
         monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: profile_dir)
         plist = gateway_cli.generate_launchd_plist()
-        assert "<string>--profile</string>" in plist
-        assert "<string>mybot</string>" in plist
+        assert "<string>/bin/bash</string>" in plist
+        assert "--profile mybot gateway run --replace" in plist
+
+    def test_launchd_plist_sources_keychain_loader_for_named_profiles(self, tmp_path, monkeypatch):
+        profile_dir = tmp_path / ".hermes" / "profiles" / "mybot"
+        profile_dir.mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(profile_dir))
+        monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: profile_dir)
+
+        plist = gateway_cli.generate_launchd_plist()
+
+        assert "<string>/bin/bash</string>" in plist
+        assert "load-keychain-env.sh" in plist
+        assert f"export HERMES_HOME={profile_dir}" in plist
+        assert "exec " in plist
+        assert "--profile mybot gateway run --replace" in plist
 
     def test_launchd_plist_supports_aqua_and_background_sessions(self):
         # macOS 26+ only loads the agent in non-Aqua sessions when the plist

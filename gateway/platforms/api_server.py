@@ -4629,6 +4629,15 @@ class APIServerAdapter(BasePlatformAdapter):
         (OSError: [Errno 24] Too many open files, #37011).
         """
         self._mark_disconnected()
+        background_tasks = list(getattr(self, "_background_tasks", set()))
+        for task in background_tasks:
+            task.cancel()
+        if background_tasks:
+            await asyncio.gather(*background_tasks, return_exceptions=True)
+            try:
+                self._background_tasks.clear()
+            except Exception:
+                pass
         if self._response_store is not None:
             try:
                 self._response_store.close()
@@ -4642,6 +4651,10 @@ class APIServerAdapter(BasePlatformAdapter):
         if self._runner:
             await self._runner.cleanup()
             self._runner = None
+        try:
+            self._response_store.close()
+        except Exception:
+            pass
         self._app = None
         logger.info("[%s] API server stopped", self.name)
 

@@ -29,6 +29,7 @@ class StubAdapter(BasePlatformAdapter):
         # Records the is_reconnect value of every connect() call so tests can
         # assert that the watcher distinguishes reconnect from cold boot (#46621).
         self.connect_calls: list[bool] = []
+        self.disconnect_calls = 0
 
     async def connect(self, *, is_reconnect: bool = False):
         self.connect_calls.append(is_reconnect)
@@ -38,6 +39,7 @@ class StubAdapter(BasePlatformAdapter):
         return self._succeed
 
     async def disconnect(self):
+        self.disconnect_calls += 1
         return None
 
     async def send(self, chat_id, content, reply_to=None, metadata=None):
@@ -397,6 +399,7 @@ class TestPlatformReconnectWatcher:
 
         assert Platform.TELEGRAM in runner._failed_platforms
         assert runner._failed_platforms[Platform.TELEGRAM]["attempts"] == 2
+        assert fail_adapter.disconnect_calls == 1
 
     @pytest.mark.asyncio
     async def test_reconnect_never_auto_pauses_retryable_failures(self):

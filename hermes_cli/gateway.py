@@ -17,6 +17,7 @@ import textwrap
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from xml.sax.saxutils import escape as _xml_escape
 
 PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 
@@ -3830,22 +3831,31 @@ def generate_launchd_plist() -> str:
         )
     )
 
-    # Build ProgramArguments array, including --profile when using a named profile
-    prog_args = [
-        f"<string>{python_path}</string>",
-        "<string>-m</string>",
-        "<string>hermes_cli.main</string>",
-    ]
-    if profile_arg:
-        for part in profile_arg.split():
-            prog_args.append(f"<string>{part}</string>")
-    prog_args.extend(
+    # Launchd does not source shell profiles. Run through a tiny shell wrapper
+    # so macOS Keychain-backed profile tokens/API keys are loaded before the
+    # gateway config applies env overrides.
+    keychain_loader = str(Path.home() / ".hermes" / "bin" / "load-keychain-env.sh")
+    gateway_cmd = " ".join(
         [
-            "<string>gateway</string>",
-            "<string>run</string>",
-            "<string>--replace</string>",
+            shlex.quote(python_path),
+            "-m",
+            "hermes_cli.main",
+            *(shlex.quote(part) for part in profile_arg.split()),
+            "gateway",
+            "run",
+            "--replace",
         ]
     )
+    shell_cmd = (
+        f"export HERMES_HOME={shlex.quote(hermes_home)}; "
+        f"if [ -r {shlex.quote(keychain_loader)} ]; then . {shlex.quote(keychain_loader)}; fi; "
+        f"exec {gateway_cmd}"
+    )
+    prog_args = [
+        "<string>/bin/bash</string>",
+        "<string>-lc</string>",
+        f"<string>{_xml_escape(shell_cmd)}</string>",
+    ]
     prog_args_xml = "\n        ".join(prog_args)
 
     return f"""<?xml version="1.0" encoding="UTF-8"?>
