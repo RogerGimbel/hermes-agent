@@ -1250,6 +1250,14 @@ def _validate_gateway_config(config: "GatewayConfig") -> None:
 def _apply_env_overrides(config: GatewayConfig) -> None:
     """Apply environment variable overrides to config."""
 
+    def _is_explicitly_disabled(platform: Platform) -> bool:
+        platform_config = config.platforms.get(platform)
+        return bool(
+            platform_config
+            and not platform_config.enabled
+            and platform_config.extra.get("_enabled_explicit")
+        )
+
     def _enable_from_env(platform: Platform) -> PlatformConfig:
         if platform not in config.platforms:
             config.platforms[platform] = PlatformConfig(enabled=True)
@@ -1300,8 +1308,15 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
     # Discord
     discord_token = os.getenv("DISCORD_BOT_TOKEN")
     if discord_token:
-        discord_config = _enable_from_env(Platform.DISCORD)
-        discord_config.token = discord_token
+        if _is_explicitly_disabled(Platform.DISCORD):
+            # A stale/global Discord token in Keychain should not re-enable
+            # Discord for Telegram-first fleets that explicitly disable it in
+            # config.yaml. Preserve the explicit marker until the plugin
+            # auto-enable pass so plugin env probes also respect it.
+            pass
+        else:
+            discord_config = _enable_from_env(Platform.DISCORD)
+            discord_config.token = discord_token
     
     discord_home = os.getenv("DISCORD_HOME_CHANNEL")
     if discord_home and Platform.DISCORD in config.platforms:
@@ -1960,17 +1975,18 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
                 continue
             existing_cfg = config.platforms.get(platform)
             # Respect an explicit ``enabled: false`` (YAML / gateway.json /
-            # dashboard PUT).  ``_enabled_explicit`` is set in
-            # load_gateway_config() (via _merge_platform_map / the shared-key
-            # loop) when the user wrote ``enabled`` for this platform; if they
-            # explicitly disabled it, never re-enable here just because
-            # check_fn() / is_connected() pass (e.g. a token is present but the
-            # user set telegram.enabled: false). #41112.
+            # dashboard PUT). ``_enabled_explicit`` is set when the user wrote
+            # ``enabled`` for this platform; if they explicitly disabled it,
+            # never re-enable here just because check_fn() / is_connected() pass.
             if (
                 existing_cfg is not None
                 and not existing_cfg.enabled
                 and bool((existing_cfg.extra or {}).get("_enabled_explicit", False))
             ):
+                logger.debug(
+                    "Plugin platform '%s' explicitly disabled in config — skipping auto-enable",
+                    entry.name,
+                )
                 continue
             # Seed candidate extras from ``env_enablement_fn`` so plugins
             # whose ``is_connected`` reads ``config.extra`` (e.g. Google
@@ -1991,10 +2007,6 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
                     )
                     seed_for_probe = None
 
-            # Only consult is_connected for platforms that are NOT already
-            # explicitly configured in YAML / env (existing_cfg with
-            # enabled=True means the user wrote it themselves or another
-            # env-var bridge enabled it — keep that decision).
             if existing_cfg is None or not existing_cfg.enabled:
                 if entry.is_connected is not None:
                     try:
