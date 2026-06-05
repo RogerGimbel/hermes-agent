@@ -1496,6 +1496,134 @@ def _platform_config_key(platform: "Platform") -> str:
     return "cli" if platform == Platform.LOCAL else platform.value
 
 
+_PROJECT_MEMORY_EXPLICIT_TERMS = (
+    "qmd",
+    "gbrain",
+    "g-brain",
+    "obsidian",
+    "vault",
+    "knowledge base",
+    "knowledge graph",
+    "knowledge wiki",
+    "project memory",
+    "my notes",
+    "our notes",
+    "wiki",
+)
+_PROJECT_MEMORY_DOMAIN_TERMS = (
+    "rodaco",
+    "self-growth",
+    "self growth",
+    "openclaw",
+    "winston",
+    "argos",
+    "cato",
+    "rogue",
+    "rotocode",
+    "oom",
+    "ocean one",
+    "dale",
+    "stuart",
+    "gimbel",
+    "agent fleet",
+    "dev work",
+    "codebase",
+    "repo",
+    "project",
+    "company",
+    "companies",
+    "people",
+    "person",
+    "client",
+    "meeting",
+)
+_PROJECT_MEMORY_INTENT_PHRASES = (
+    "what did we",
+    "where did we leave",
+    "where were we",
+    "what do you know",
+    "who is",
+    "tell me about",
+    "remind me",
+    "remember",
+    "recall",
+    "find in",
+    "search my",
+    "search our",
+    "look in",
+    "check my",
+    "check our",
+)
+
+
+def _message_wants_project_memory(message: str, config: dict | None = None) -> bool:
+    """Heuristic gate for project-memory tools.
+
+    This intentionally avoids turning every Telegram turn into a full QMD/GBrain
+    prompt. Explicit memory-store terms always route to memory. Otherwise require
+    a memory-seeking phrase plus a Roger/project/company/person domain term.
+    """
+    text = re.sub(r"\s+", " ", (message or "").strip().lower())
+    if not text:
+        return False
+
+    routing_cfg = (config or {}).get("dynamic_tool_routing") or {}
+    extra_terms = routing_cfg.get("memory_keywords") or []
+    explicit_terms = tuple(_PROJECT_MEMORY_EXPLICIT_TERMS) + tuple(
+        str(term).strip().lower() for term in extra_terms if str(term).strip()
+    )
+    if any(term in text for term in explicit_terms):
+        return True
+
+    has_domain = any(term in text for term in _PROJECT_MEMORY_DOMAIN_TERMS)
+    has_intent = any(phrase in text for phrase in _PROJECT_MEMORY_INTENT_PHRASES)
+    return bool(has_domain and has_intent)
+
+
+def _apply_dynamic_tool_routing(
+    config: dict,
+    platform_key: str,
+    message: str,
+    enabled_toolsets: list[str] | set[str] | tuple[str, ...],
+) -> list[str]:
+    """Expand toolsets for a turn when the user's intent needs project memory.
+
+    Profiles can keep their baseline platform toolset lean (including `no_mcp` in
+    config) while selectively adding named MCP servers such as `qmd` and `gbrain`
+    for memory/project/company/person questions. The expanded list is part of the
+    agent cache signature, so later simple turns fall back to the lean toolset.
+    """
+    current = {str(ts) for ts in (enabled_toolsets or [])}
+    routing_cfg = (config or {}).get("dynamic_tool_routing") or {}
+    if not isinstance(routing_cfg, dict) or not routing_cfg.get("enabled", False):
+        return sorted(current)
+
+    platforms = routing_cfg.get("platforms") or ["telegram"]
+    platforms = {str(p).strip().lower() for p in platforms if str(p).strip()}
+    if platforms and platform_key.lower() not in platforms:
+        return sorted(current)
+
+    if not _message_wants_project_memory(message, config):
+        return sorted(current)
+
+    mcp_servers_cfg = config.get("mcp_servers") or {}
+    requested_servers = routing_cfg.get("memory_mcp_servers") or ["qmd", "gbrain"]
+    for server in requested_servers:
+        server_name = str(server).strip()
+        server_cfg = mcp_servers_cfg.get(server_name)
+        if not server_name or not isinstance(server_cfg, dict):
+            continue
+        try:
+            from hermes_cli.tools_config import _parse_enabled_flag
+            enabled = _parse_enabled_flag(server_cfg.get("enabled", True), default=True)
+        except Exception:
+            enabled = server_cfg.get("enabled", True) is not False
+        if enabled:
+            current.add(server_name)
+
+    return sorted(current)
+
+
 def _teams_pipeline_plugin_enabled() -> bool:
     """Return True when the standalone Teams pipeline plugin is enabled."""
     config = _load_gateway_config()
@@ -6175,6 +6303,7 @@ class GatewayRunner:
                     platform.value, attempt,
                 )
 
+                adapter = None
                 try:
                     adapter = self._create_adapter(platform, platform_config)
                     if not adapter:
@@ -6214,6 +6343,7 @@ class GatewayRunner:
                             pass
                     # Check if the failure is non-retryable
                     elif adapter.has_fatal_error and not adapter.fatal_error_retryable:
+                        await self._safe_adapter_disconnect(adapter, platform)
                         self._update_platform_runtime_status(
                             platform.value,
                             platform_state="fatal",
@@ -6226,6 +6356,7 @@ class GatewayRunner:
                         )
                         del self._failed_platforms[platform]
                     else:
+                        await self._safe_adapter_disconnect(adapter, platform)
                         self._update_platform_runtime_status(
                             platform.value,
                             platform_state="retrying",
@@ -6264,6 +6395,8 @@ class GatewayRunner:
                     # A raised exception during reconnect (connect timeout, DNS
                     # resolution failure, etc.) is inherently transient — keep
                     # retrying at the backoff cap rather than auto-pausing.
+                    if adapter is not None:
+                        await self._safe_adapter_disconnect(adapter, platform)
 
             # Check every 10 seconds for platforms that need reconnection
             for _ in range(10):
@@ -12402,6 +12535,12 @@ class GatewayRunner:
 
             from hermes_cli.tools_config import _get_platform_tools
             enabled_toolsets = sorted(_get_platform_tools(user_config, platform_key))
+            enabled_toolsets = _apply_dynamic_tool_routing(
+                user_config,
+                platform_key,
+                prompt,
+                enabled_toolsets,
+            )
             agent_cfg = user_config.get("agent") or {}
             disabled_toolsets = agent_cfg.get("disabled_toolsets") or None
 
@@ -16718,6 +16857,12 @@ class GatewayRunner:
 
         from hermes_cli.tools_config import _get_platform_tools
         enabled_toolsets = sorted(_get_platform_tools(user_config, platform_key))
+        enabled_toolsets = _apply_dynamic_tool_routing(
+            user_config,
+            platform_key,
+            message,
+            enabled_toolsets,
+        )
         agent_cfg_local = user_config.get("agent") or {}
         disabled_toolsets = agent_cfg_local.get("disabled_toolsets") or None
 

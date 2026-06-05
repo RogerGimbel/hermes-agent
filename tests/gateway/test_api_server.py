@@ -301,6 +301,44 @@ class TestAdapterInit:
         adapter = APIServerAdapter(config)
         assert adapter._port == 8642
 
+    def test_env_api_key_does_not_enable_explicitly_disabled_api_server(self, monkeypatch):
+        from gateway.config import GatewayConfig, Platform, _apply_env_overrides
+
+        monkeypatch.setenv("API_SERVER_KEY", "sk-shared")
+        config = GatewayConfig(
+            platforms={
+                Platform.API_SERVER: PlatformConfig(
+                    enabled=False,
+                    extra={"_enabled_explicit": True},
+                )
+            }
+        )
+
+        _apply_env_overrides(config)
+
+        assert config.platforms[Platform.API_SERVER].enabled is False
+        assert "key" not in config.platforms[Platform.API_SERVER].extra
+
+    def test_env_api_key_still_enables_api_server_when_not_explicitly_disabled(self, monkeypatch):
+        from gateway.config import GatewayConfig, Platform, _apply_env_overrides
+
+        monkeypatch.setenv("API_SERVER_KEY", "sk-shared")
+        config = GatewayConfig(platforms={Platform.API_SERVER: PlatformConfig(enabled=False)})
+
+        _apply_env_overrides(config)
+
+        assert config.platforms[Platform.API_SERVER].enabled is True
+        assert config.platforms[Platform.API_SERVER].extra["key"] == "sk-shared"
+
+    @pytest.mark.asyncio
+    async def test_disconnect_closes_response_store(self):
+        adapter = APIServerAdapter(PlatformConfig(enabled=True))
+        adapter._response_store = MagicMock()
+
+        await adapter.disconnect()
+
+        adapter._response_store.close.assert_called_once()
+
     def test_create_agent_forwards_config_reasoning_effort(self, monkeypatch):
         captured = {}
 

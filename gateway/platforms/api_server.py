@@ -4197,12 +4197,25 @@ class APIServerAdapter(BasePlatformAdapter):
     async def disconnect(self) -> None:
         """Stop the aiohttp web server."""
         self._mark_disconnected()
+        background_tasks = list(getattr(self, "_background_tasks", set()))
+        for task in background_tasks:
+            task.cancel()
+        if background_tasks:
+            await asyncio.gather(*background_tasks, return_exceptions=True)
+            try:
+                self._background_tasks.clear()
+            except Exception:
+                pass
         if self._site:
             await self._site.stop()
             self._site = None
         if self._runner:
             await self._runner.cleanup()
             self._runner = None
+        try:
+            self._response_store.close()
+        except Exception:
+            pass
         self._app = None
         logger.info("[%s] API server stopped", self.name)
 
