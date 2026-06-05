@@ -909,7 +909,7 @@ def load_gateway_config() -> GatewayConfig:
                 plat_data, extra = _ensure_platform_extra_dict(platforms_data, plat.value)
                 if enabled_was_explicit:
                     plat_data["enabled"] = platform_cfg["enabled"]
-                if plat == Platform.SLACK and enabled_was_explicit:
+                if enabled_was_explicit:
                     extra["_enabled_explicit"] = True
                 extra.update(bridged)
 
@@ -1255,6 +1255,14 @@ def _validate_gateway_config(config: "GatewayConfig") -> None:
 def _apply_env_overrides(config: GatewayConfig) -> None:
     """Apply environment variable overrides to config."""
 
+    def _is_explicitly_disabled(platform: Platform) -> bool:
+        platform_config = config.platforms.get(platform)
+        return bool(
+            platform_config
+            and not platform_config.enabled
+            and platform_config.extra.get("_enabled_explicit")
+        )
+
     def _enable_from_env(platform: Platform) -> PlatformConfig:
         if platform not in config.platforms:
             config.platforms[platform] = PlatformConfig(enabled=True)
@@ -1299,8 +1307,15 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
     # Discord
     discord_token = os.getenv("DISCORD_BOT_TOKEN")
     if discord_token:
-        discord_config = _enable_from_env(Platform.DISCORD)
-        discord_config.token = discord_token
+        if _is_explicitly_disabled(Platform.DISCORD):
+            # A stale/global Discord token in Keychain should not re-enable
+            # Discord for Telegram-first fleets that explicitly disable it in
+            # config.yaml. Preserve the explicit marker until the plugin
+            # auto-enable pass so plugin env probes also respect it.
+            pass
+        else:
+            discord_config = _enable_from_env(Platform.DISCORD)
+            discord_config.token = discord_token
     
     discord_home = os.getenv("DISCORD_HOME_CHANNEL")
     if discord_home and Platform.DISCORD in config.platforms:
@@ -1894,6 +1909,16 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
                 continue
             platform = Platform(entry.name)
             existing_cfg = config.platforms.get(platform)
+            if (
+                existing_cfg is not None
+                and not existing_cfg.enabled
+                and bool(existing_cfg.extra.get("_enabled_explicit", False))
+            ):
+                logger.debug(
+                    "Plugin platform '%s' explicitly disabled in config — skipping auto-enable",
+                    entry.name,
+                )
+                continue
             # Seed candidate extras from ``env_enablement_fn`` so plugins
             # whose ``is_connected`` reads ``config.extra`` (e.g. Google
             # Chat's ``_is_connected`` checks ``config.extra["project_id"]``)
@@ -1917,6 +1942,17 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
             # explicitly configured in YAML / env (existing_cfg with
             # enabled=True means the user wrote it themselves or another
             # env-var bridge enabled it — keep that decision).
+            if (
+                existing_cfg is not None
+                and not existing_cfg.enabled
+                and existing_cfg.extra.get("_enabled_explicit")
+            ):
+                logger.debug(
+                    "Plugin platform '%s' explicitly disabled in config — skipping env auto-enable",
+                    entry.name,
+                )
+                continue
+
             if existing_cfg is None or not existing_cfg.enabled:
                 if entry.is_connected is not None:
                     try:

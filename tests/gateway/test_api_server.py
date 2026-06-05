@@ -330,6 +330,35 @@ class TestAdapterInit:
         assert config.platforms[Platform.API_SERVER].enabled is True
         assert config.platforms[Platform.API_SERVER].extra["key"] == "sk-shared"
 
+    def test_env_discord_token_does_not_enable_explicitly_disabled_discord(self, monkeypatch):
+        from gateway.config import GatewayConfig, Platform, _apply_env_overrides
+
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "discord-shared")
+        config = GatewayConfig(
+            platforms={
+                Platform.DISCORD: PlatformConfig(
+                    enabled=False,
+                    extra={"_enabled_explicit": True},
+                )
+            }
+        )
+
+        _apply_env_overrides(config)
+
+        assert config.platforms[Platform.DISCORD].enabled is False
+        assert config.platforms[Platform.DISCORD].token is None
+
+    def test_env_discord_token_still_enables_discord_when_not_explicitly_disabled(self, monkeypatch):
+        from gateway.config import GatewayConfig, Platform, _apply_env_overrides
+
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "discord-shared")
+        config = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=False)})
+
+        _apply_env_overrides(config)
+
+        assert config.platforms[Platform.DISCORD].enabled is True
+        assert config.platforms[Platform.DISCORD].token == "discord-shared"
+
     @pytest.mark.asyncio
     async def test_disconnect_closes_response_store(self):
         adapter = APIServerAdapter(PlatformConfig(enabled=True))
