@@ -1739,6 +1739,30 @@ def test_seed_from_singletons_respects_hermes_pkce_suppression(tmp_path, monkeyp
     assert "hermes_pkce" not in active
 
 
+def test_normalize_provider_prefers_builtin_before_custom_shadow(tmp_path, monkeypatch):
+    """Built-in/OAuth-capable provider slugs must not be shadowed by custom providers."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    (hermes_home / "config.yaml").write_text(yaml.dump({
+        "model": {},
+        "custom_providers": [
+            {
+                "name": "openai-codex",
+                "provider_key": "openai-codex",
+                "base_url": "https://example.invalid/v1",
+                "api_key": "sk-custom",
+            },
+            {"name": "my", "base_url": "https://c.example.com", "api_key": "sk-custom"},
+        ],
+    }))
+
+    from hermes_cli.auth_commands import _normalize_provider
+
+    assert _normalize_provider("openai-codex") == "openai-codex"
+    assert _normalize_provider("my") == "custom:my"
+
+
 def test_seed_custom_pool_respects_config_suppression(tmp_path, monkeypatch):
     """Custom provider config:<name> source must not re-seed when suppressed."""
     hermes_home = tmp_path / "hermes"

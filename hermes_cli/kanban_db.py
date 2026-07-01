@@ -7777,6 +7777,13 @@ def _default_spawn(
         # profile-local worker sessions still register configured hooks.
         "--accept-hooks",
     ]
+    # Do NOT force-load the kanban-worker skill here. Kanban lifecycle
+    # guidance is already injected through KANBAN_GUIDANCE, and the CLI's
+    # interactive `chat -q` path can reject the bundled `kanban-worker` skill
+    # even when `hermes -z --skills kanban-worker` resolves it. Passing the
+    # flag makes dispatched workers crash at startup with
+    # `Unknown skill(s): kanban-worker` before the agent loop can claim/block
+    # the task. Task-specific skills below remain supported.
     # Per-task force-loaded skills. Each name goes in its own
     # `--skills X` pair rather than a single comma-joined arg: the CLI
     # accepts both forms (action='append' + comma-split), but

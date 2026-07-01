@@ -80,6 +80,14 @@ def _normalize_provider(provider: str) -> str:
         return "openrouter"
     if normalized in {"grok-oauth", "xai-oauth", "x-ai-oauth", "xai-grok-oauth"}:
         return "xai-oauth"
+    # Built-in provider slugs must win over custom provider display names.
+    # Roger has custom provider metadata named/provider_keyed like
+    # "openai-codex" for Codex app-server routes; letting that shadow the
+    # built-in credential pool makes `hermes auth status openai-codex` report
+    # `custom:openai-codex: logged out` and causes the fleet auth healer to
+    # start bogus OAuth flows every cron tick even while real Codex turns work.
+    if normalized in PROVIDER_REGISTRY or normalized in _OAUTH_CAPABLE_PROVIDERS:
+        return normalized
     # Check if it matches a custom provider name
     custom_key = _resolve_custom_provider_input(normalized)
     if custom_key:
