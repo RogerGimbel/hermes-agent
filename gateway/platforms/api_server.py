@@ -4651,10 +4651,6 @@ class APIServerAdapter(BasePlatformAdapter):
         if self._runner:
             await self._runner.cleanup()
             self._runner = None
-        try:
-            self._response_store.close()
-        except Exception:
-            pass
         self._app = None
         logger.info("[%s] API server stopped", self.name)
 
