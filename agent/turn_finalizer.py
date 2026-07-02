@@ -467,15 +467,25 @@ def finalize_turn(
         messages=messages,
     )
 
-    # Background memory/skill review — runs AFTER the response is delivered
-    # so it never competes with the user's task for model attention.
+    # Background memory/skill review. Messaging gateways may install a
+    # defer hook so the review fork is spawned only after the main response
+    # has been confirmed delivered; otherwise the fork can race queued user
+    # follow-ups and compression/session rotation on the active DM lineage.
     if final_response and not interrupted and (_should_review_memory or _should_review_skills):
         try:
-            agent._spawn_background_review(
-                messages_snapshot=list(messages),
-                review_memory=_should_review_memory,
-                review_skills=_should_review_skills,
-            )
+            _defer_background_review = getattr(agent, "defer_background_review_callback", None)
+            if callable(_defer_background_review):
+                _defer_background_review(
+                    messages_snapshot=list(messages),
+                    review_memory=_should_review_memory,
+                    review_skills=_should_review_skills,
+                )
+            else:
+                agent._spawn_background_review(
+                    messages_snapshot=list(messages),
+                    review_memory=_should_review_memory,
+                    review_skills=_should_review_skills,
+                )
         except Exception:
             pass  # Background review is best-effort
 

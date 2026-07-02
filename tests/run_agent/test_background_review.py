@@ -361,6 +361,52 @@ def test_background_review_fork_skips_external_memory_plugins(monkeypatch):
     )
 
 
+def test_background_review_fork_uses_isolated_session_id(monkeypatch):
+    """The review fork must not write into the active Telegram DM session.
+
+    The parent transcript can be in the middle of delivery, queued follow-up
+    handling, or compression rotation when the self-improvement review runs.
+    Reusing the parent's ``session_id`` lets the review write its harness turn
+    into the active lineage. The fork should keep a parent pointer, but persist
+    under a separate review-specific session id.
+    """
+    observed: dict = {}
+
+    class FakeReviewAgent:
+        def __init__(self, **kwargs):
+            self._session_messages = []
+            self.session_id = "unset"
+            self._parent_session_id = None
+
+        def run_conversation(self, **kwargs):
+            observed["session_id"] = self.session_id
+            observed["parent_session_id"] = self._parent_session_id
+
+        def shutdown_memory_provider(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(run_agent_module, "AIAgent", FakeReviewAgent)
+    monkeypatch.setattr(run_agent_module.threading, "Thread", ImmediateThread)
+
+    agent = _bare_agent()
+    setattr(agent, "session_id", "telegram-dm-active-session")
+
+    AIAgent._spawn_background_review(
+        agent,
+        messages_snapshot=[{"role": "user", "content": "hello"}],
+        review_memory=True,
+    )
+
+    assert observed["parent_session_id"] == "telegram-dm-active-session"
+    assert observed["session_id"] != "telegram-dm-active-session"
+    assert observed["session_id"].startswith(
+        "telegram-dm-active-session__background_review__"
+    )
+
+
 # ---------------------------------------------------------------------------
 # memory_notifications mode: off | on | verbose
 # ---------------------------------------------------------------------------

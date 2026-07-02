@@ -421,19 +421,28 @@ def run_codex_app_server_turn(
             logger.debug("external memory sync raised", exc_info=True)
 
     # Background review fork — same cadence + signature as the default
-    # path (line ~15449). Only fires when a trigger actually tripped AND
-    # we have a real final response.
+    # path. Messaging gateways may defer the actual fork until after
+    # confirmed user-visible delivery so the review cannot race queued
+    # follow-ups or compression/session rotation on the active DM lineage.
     if (
         turn.final_text
         and not turn.interrupted
         and (should_review_memory or should_review_skills)
     ):
         try:
-            agent._spawn_background_review(
-                messages_snapshot=list(messages),
-                review_memory=should_review_memory,
-                review_skills=should_review_skills,
-            )
+            defer_background_review = getattr(agent, "defer_background_review_callback", None)
+            if callable(defer_background_review):
+                defer_background_review(
+                    messages_snapshot=list(messages),
+                    review_memory=should_review_memory,
+                    review_skills=should_review_skills,
+                )
+            else:
+                agent._spawn_background_review(
+                    messages_snapshot=list(messages),
+                    review_memory=should_review_memory,
+                    review_skills=should_review_skills,
+                )
         except Exception:
             logger.debug("background review spawn raised", exc_info=True)
 

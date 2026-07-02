@@ -17216,7 +17216,26 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
 
             _bg_review_release = threading.Event()
             _bg_review_pending: list[str] = []
+            _bg_review_pending_reviews: list[tuple[list, bool, bool]] = []
             _bg_review_pending_lock = threading.Lock()
+
+            def _has_queued_user_message_for_bg_review() -> bool:
+                if not _status_adapter or not session_key:
+                    return False
+                pending_messages = getattr(_status_adapter, "_pending_messages", None)
+                return isinstance(pending_messages, dict) and session_key in pending_messages
+
+            def _discard_bg_review(reason: str) -> None:
+                with _bg_review_pending_lock:
+                    had_work = bool(_bg_review_pending_reviews or _bg_review_pending)
+                    _bg_review_pending_reviews.clear()
+                    _bg_review_pending.clear()
+                if had_work:
+                    logger.info(
+                        "Skipping background review for session %s: %s",
+                        session_key or "?",
+                        reason,
+                    )
 
             def _deliver_bg_review_message(message: str) -> None:
                 if not _status_adapter or not _run_still_current():
@@ -17233,10 +17252,27 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 )
 
             def _release_bg_review_messages() -> None:
+                if _has_queued_user_message_for_bg_review():
+                    _discard_bg_review("queued user message waiting after main response delivery")
+                    _bg_review_release.set()
+                    return
                 _bg_review_release.set()
                 with _bg_review_pending_lock:
                     pending = list(_bg_review_pending)
+                    pending_reviews = list(_bg_review_pending_reviews)
                     _bg_review_pending.clear()
+                    _bg_review_pending_reviews.clear()
+                for messages_snapshot, review_memory, review_skills in pending_reviews:
+                    try:
+                        spawn_review = getattr(agent, "_spawn_background_review", None)
+                        if callable(spawn_review):
+                            spawn_review(
+                                messages_snapshot=list(messages_snapshot),
+                                review_memory=review_memory,
+                                review_skills=review_skills,
+                            )
+                    except Exception:
+                        logger.debug("deferred background review spawn failed", exc_info=True)
                 for queued in pending:
                     _deliver_bg_review_message(queued)
 
@@ -17251,7 +17287,30 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                             return
                 _deliver_bg_review_message(message)
 
+            def _defer_bg_review_spawn(*, messages_snapshot, review_memory=False, review_skills=False) -> None:
+                if _has_queued_user_message_for_bg_review():
+                    _discard_bg_review("queued user message arrived before background review spawn")
+                    return
+                with _bg_review_pending_lock:
+                    if _bg_review_release.is_set():
+                        should_spawn_now = True
+                    else:
+                        should_spawn_now = False
+                        _bg_review_pending_reviews.append((list(messages_snapshot), bool(review_memory), bool(review_skills)))
+                if should_spawn_now:
+                    try:
+                        spawn_review = getattr(agent, "_spawn_background_review", None)
+                        if callable(spawn_review):
+                            spawn_review(
+                                messages_snapshot=list(messages_snapshot),
+                                review_memory=bool(review_memory),
+                                review_skills=bool(review_skills),
+                            )
+                    except Exception:
+                        logger.debug("deferred background review spawn failed", exc_info=True)
+
             agent.background_review_callback = _bg_review_send
+            setattr(agent, "defer_background_review_callback", _defer_bg_review_spawn)
             # Register the release hook on the adapter so base.py's finally
             # block can fire it after delivering the main response.
             if _status_adapter and session_key:
@@ -18625,31 +18684,19 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                             "Queued follow-up for session %s: skipping resend because final streamed delivery was confirmed.",
                             session_key or "?",
                         )
-                    # Release deferred bg-review notifications now that the
-                    # first response has been delivered.  Pop from the
-                    # adapter's callback dict (prevents double-fire in
-                    # base.py's finally block) and call it.
+                    # A real user follow-up is waiting. Do not launch or release
+                    # self-improvement background review work from the just-ended
+                    # turn; it can race the follow-up/compression path and write
+                    # into the active DM lineage. Pop the callback so base.py's
+                    # finally block cannot fire it later, but intentionally do
+                    # not call it.
                     if getattr(type(adapter), "pop_post_delivery_callback", None) is not None:
-                        _bg_cb = adapter.pop_post_delivery_callback(
+                        adapter.pop_post_delivery_callback(
                             session_key,
                             generation=run_generation,
                         )
-                        if callable(_bg_cb):
-                            try:
-                                _bg_result = _bg_cb()
-                                if inspect.isawaitable(_bg_result):
-                                    await _bg_result
-                            except Exception:
-                                pass
                     elif adapter and hasattr(adapter, "_post_delivery_callbacks"):
-                        _bg_cb = adapter._post_delivery_callbacks.pop(session_key, None)
-                        if callable(_bg_cb):
-                            try:
-                                _bg_result = _bg_cb()
-                                if inspect.isawaitable(_bg_result):
-                                    await _bg_result
-                            except Exception:
-                                pass
+                        adapter._post_delivery_callbacks.pop(session_key, None)
                 # else: interrupted — discard the interrupted response ("Operation
                 # interrupted." is just noise; the user already knows they sent a
                 # new message).

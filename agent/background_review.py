@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import uuid
 from typing import Any, Dict, List, Optional
 
 from agent.thread_scoped_output import thread_scoped_silence
@@ -712,26 +713,27 @@ def _run_review_in_thread(
             # and would miss anyway, so let the routed fork build its own.
             if not _routed:
                 review_agent._cached_system_prompt = agent._cached_system_prompt
-                # Defensive: pin session_start + session_id to the
-                # parent's so any code path that re-renders parts of
-                # the system prompt (compression, plugin hooks) still
-                # produces byte-identical output. The cached-prompt
-                # assignment above already short-circuits the normal
-                # rebuild path, but these pins guarantee parity even
-                # if a future code path bypasses the cache.
+                # Defensive: pin session_start to the parent's so any code path
+                # that re-renders parts of the system prompt (compression,
+                # plugin hooks) still produces byte-identical output. The
+                # cached-prompt assignment above already short-circuits the
+                # normal rebuild path, but this pin guarantees parity even if a
+                # future code path bypasses the cache.
                 review_agent.session_start = agent.session_start
-            review_agent.session_id = agent.session_id
-            # The fork shares the parent's live session_id (pinned above for
-            # prefix-cache parity). It is single-lifecycle and calls close()
-            # right after this run_conversation(); without opting out, close()
-            # would finalize the parent's still-active session row mid
-            # conversation (the review fires every ~10 turns). Leave session
-            # finalization to the real owner (CLI close / gateway reset / cron).
+            setattr(review_agent, "_parent_session_id", agent.session_id)
+            setattr(
+                review_agent,
+                "session_id",
+                f"{agent.session_id}__background_review__{uuid.uuid4().hex[:8]}",
+            )
+            # The fork is single-lifecycle best-effort work and should never end
+            # either the parent session row or its own synthetic review lineage
+            # as a side effect of close().
             review_agent._end_session_on_close = False
-            # Never let the review fork compress. It shares the parent's
-            # session_id, so if it won a compression race it would rotate the
-            # parent into a NEW child that the gateway never adopts (the fork
-            # is single-lifecycle and dies right after this run_conversation).
+            # Never let the review fork compress. It has review-specific
+            # session lineage and is single-lifecycle; if it won a compression
+            # race it could still rotate or persist state the gateway never
+            # adopts.
             # The foreground turn would then start from the stale parent and
             # compress it again, leaving the same parent with two sibling
             # children (issue #38727). Review also needs full context to
