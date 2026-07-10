@@ -1468,6 +1468,86 @@ class TestCuaDriverSessionReconnect:
         # Exactly one attempt, no reconnect.
         assert len(bridge.calls) == 1
 
+    def test_call_tool_redeclares_ended_driver_session_and_retries_once(self):
+        """A reaped cua-driver run id must self-heal over the live MCP pipe."""
+        expired = {
+            "data": (
+                "session 'hermes-test' has ended; tool call 'list_apps' was rejected. "
+                "Call start_session with this id to revive it before issuing further actions."
+            ),
+            "structuredContent": None,
+            "isError": True,
+        }
+        refreshed = {"data": "ok", "structuredContent": None, "isError": False}
+        expected = {
+            "data": None,
+            "structuredContent": {"apps": [{"name": "Finder"}]},
+            "isError": False,
+        }
+
+        class FakeBridge:
+            def __init__(self):
+                self.calls = []
+                self.effects = [expired, refreshed, expected]
+
+            def run(self, value, timeout=None):
+                self.calls.append((value, timeout))
+                return self.effects.pop(0)
+
+        bridge = FakeBridge()
+        session = self._make_session(bridge)
+        args = {"session": "hermes-test"}
+
+        assert session.call_tool("list_apps", args) == expected
+        assert [call[0] for call in bridge.calls] == [
+            ("call", "list_apps", args),
+            ("call", "start_session", {"session": "hermes-test"}),
+            ("call", "list_apps", args),
+        ]
+        assert session._reconnect_log == []
+
+    def test_call_tool_does_not_redeclare_ended_result_without_session_id(self):
+        expired = {
+            "data": "session 'anonymous' has ended; Call start_session to revive it",
+            "structuredContent": None,
+            "isError": True,
+        }
+
+        class FakeBridge:
+            def __init__(self):
+                self.calls = []
+
+            def run(self, value, timeout=None):
+                self.calls.append((value, timeout))
+                return expired
+
+        bridge = FakeBridge()
+        session = self._make_session(bridge)
+
+        assert session.call_tool("list_apps", {}) == expired
+        assert len(bridge.calls) == 1
+
+    def test_call_tool_does_not_redeclare_unrelated_driver_error(self):
+        denied = {
+            "data": "Accessibility permission denied",
+            "structuredContent": None,
+            "isError": True,
+        }
+
+        class FakeBridge:
+            def __init__(self):
+                self.calls = []
+
+            def run(self, value, timeout=None):
+                self.calls.append((value, timeout))
+                return denied
+
+        bridge = FakeBridge()
+        session = self._make_session(bridge)
+
+        assert session.call_tool("click", {"session": "hermes-test"}) == denied
+        assert len(bridge.calls) == 1
+
 
 class TestCaptureAppFilterNoMatch:
     """capture(app=X) must not silently fall back to the frontmost window

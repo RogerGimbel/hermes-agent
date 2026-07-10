@@ -785,6 +785,35 @@ class _CuaDriverSession:
             or isinstance(exc, (BrokenPipeError, EOFError))
         )
 
+    @staticmethod
+    def _is_ended_driver_session_result(result: Dict[str, Any]) -> bool:
+        """Detect a live MCP transport whose cua-driver run session expired.
+
+        cua-driver may reap an idle ``start_session`` identity while the stdio
+        MCP connection remains healthy. In that case ``call_tool`` does not
+        raise: it returns ``isError=true`` with text such as ``session '…' has
+        ended; … Call start_session``. Treating that as an ordinary result
+        makes list/capture silently return empty data and makes actions tell
+        the model to call a ``start_session`` action Hermes does not expose.
+        """
+        if not isinstance(result, dict) or not result.get("isError"):
+            return False
+        try:
+            detail = json.dumps(
+                {
+                    "data": result.get("data"),
+                    "structuredContent": result.get("structuredContent"),
+                },
+                default=str,
+            ).lower()
+        except Exception:
+            detail = str(result).lower()
+        return (
+            "session" in detail
+            and "ended" in detail
+            and "start_session" in detail
+        )
+
     def _restart_session_locked(self) -> None:
         """Recreate the MCP session after the daemon/stdin transport was closed.
         Caller must hold self._lock (the reconnect-once retry path holds it)."""
@@ -803,17 +832,45 @@ class _CuaDriverSession:
     def call_tool(self, name: str, args: Dict[str, Any], timeout: float = 30.0) -> Dict[str, Any]:
         self._require_started()
         try:
-            return self._bridge.run(self._call_tool_async(name, args), timeout=timeout)
+            result = self._bridge.run(self._call_tool_async(name, args), timeout=timeout)
         except Exception as e:
             if not self._is_closed_session_error(e):
                 raise
-            # Daemon restart closes the cached stdio channel. Reconnect once and
+            # Daemon restart closes the cached MCP stdio channel. Reconnect once and
             # retry exactly one more time — never loop, to avoid hammering a
             # genuinely dead daemon.
             logger.warning("cua-driver MCP session closed during %s; reconnecting once", name)
             with self._lock:
                 self._restart_session_locked()
-            return self._bridge.run(self._call_tool_async(name, args), timeout=timeout)
+            result = self._bridge.run(self._call_tool_async(name, args), timeout=timeout)
+
+        # A cua-driver run-session can expire independently of the MCP stdio
+        # transport. Re-declare the same stable session id and retry once. This
+        # keeps capture/action context usable after idle periods without exposing
+        # start_session as a model-facing Hermes action.
+        session_id = args.get("session") if isinstance(args, dict) else None
+        if (
+            name not in {"start_session", "end_session"}
+            and isinstance(session_id, str)
+            and session_id
+            and self._is_ended_driver_session_result(result)
+        ):
+            logger.warning(
+                "cua-driver run session expired during %s; re-declaring %s and retrying once",
+                name,
+                session_id,
+            )
+            with self._lock:
+                refresh = self._bridge.run(
+                    self._call_tool_async("start_session", {"session": session_id}),
+                    timeout=timeout,
+                )
+            if not self._is_ended_driver_session_result(refresh) and not refresh.get("isError"):
+                result = self._bridge.run(
+                    self._call_tool_async(name, args),
+                    timeout=timeout,
+                )
+        return result
 
 
 def _extract_tool_result(mcp_result: Any) -> Dict[str, Any]:
