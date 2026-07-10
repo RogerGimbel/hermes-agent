@@ -798,6 +798,46 @@ async def test_send_escapes_chunk_indicator_for_markdownv2(adapter):
     assert re.search(r" \\\([0-9]+/[0-9]+\\\)$", sent_texts[-1])
 
 
+@pytest.mark.asyncio
+async def test_final_send_does_not_retrigger_typing(adapter):
+    """A final reply must not re-arm Telegram's typing timer."""
+    adapter._bot = MagicMock()
+    adapter._bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
+    adapter._bot.send_chat_action = AsyncMock()
+
+    result = await adapter.send("12345", "All done.", metadata={"notify": True})
+
+    assert result.success is True
+    adapter._bot.send_chat_action.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_finalize_send_does_not_retrigger_typing_when_paused(adapter):
+    """The pre-finalize pause also suppresses draft-stream final sends."""
+    adapter._bot = MagicMock()
+    adapter._bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
+    adapter._bot.send_chat_action = AsyncMock()
+    adapter.pause_typing_for_chat("12345")
+
+    result = await adapter.send("12345", "All done.")
+
+    assert result.success is True
+    adapter._bot.send_chat_action.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_intermediate_send_still_retriggers_typing(adapter):
+    """Progress messages keep the indicator alive while work is active."""
+    adapter._bot = MagicMock()
+    adapter._bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
+    adapter._bot.send_chat_action = AsyncMock()
+
+    result = await adapter.send("12345", "Checking:")
+
+    assert result.success is True
+    adapter._bot.send_chat_action.assert_awaited_once()
+
+
 # =========================================================================
 # edit_message — streaming Markdown safety
 # =========================================================================

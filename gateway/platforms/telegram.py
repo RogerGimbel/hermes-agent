@@ -2080,10 +2080,17 @@ class TelegramAdapter(BasePlatformAdapter):
             # so without this the "...typing" bubble disappears mid-response
             # (especially noticeable when the agent sends intermediate progress
             # messages like "Checking:" before running tools).
-            try:
-                await self.send_typing(chat_id, metadata=metadata)
-            except Exception:
-                pass  # Typing failures are non-fatal
+            # Skip final replies and stream finalization. Final non-streamed
+            # sends carry metadata["notify"], while the stream consumer pauses
+            # this chat immediately before finalizing. Re-arming Telegram's
+            # ~5s timer in either case leaves the bot visibly "typing" after the
+            # answer, and Telegram exposes no stop-typing API.
+            typing_paused = str(chat_id) in getattr(self, "_typing_paused", set())
+            if not (typing_paused or (metadata or {}).get("notify")):
+                try:
+                    await self.send_typing(chat_id, metadata=metadata)
+                except Exception:
+                    pass  # Typing failures are non-fatal
 
             return SendResult(
                 success=True,
