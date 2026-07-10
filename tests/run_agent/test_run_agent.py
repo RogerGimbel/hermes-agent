@@ -5007,6 +5007,59 @@ class TestFallbackAnthropicProvider:
         assert agent.api_mode == "chat_completions"
         assert agent.client is mock_client
 
+    def test_fallback_can_override_primary_reasoning_effort(self, agent):
+        agent.reasoning_config = {"enabled": False}
+        agent._primary_reasoning_config = {"enabled": False}
+        agent._fallback_chain = [
+            {
+                "provider": "openai-codex",
+                "model": "gpt-5.6-sol",
+                "reasoning_effort": "xhigh",
+            }
+        ]
+        agent._fallback_index = 0
+        mock_client = MagicMock()
+        mock_client.base_url = "https://chatgpt.com/backend-api/codex"
+        mock_client.api_key = "test-codex-token"
+
+        with patch(
+            "agent.auxiliary_client.resolve_provider_client",
+            return_value=(mock_client, None),
+        ):
+            result = agent._try_activate_fallback()
+
+        assert result is True
+        assert agent.reasoning_config == {"enabled": True, "effort": "xhigh"}
+
+    def test_later_fallback_without_override_restores_primary_reasoning(self, agent):
+        agent.reasoning_config = {"enabled": False}
+        agent._primary_reasoning_config = {"enabled": False}
+        agent._fallback_chain = [
+            {
+                "provider": "openai-codex",
+                "model": "gpt-5.6-sol",
+                "reasoning_effort": "xhigh",
+            },
+            {"provider": "openrouter", "model": "openai/gpt-5.5"},
+        ]
+        agent._fallback_index = 0
+        first_client = MagicMock()
+        first_client.base_url = "https://chatgpt.com/backend-api/codex"
+        first_client.api_key = "test-codex-token"
+        second_client = MagicMock()
+        second_client.base_url = "https://openrouter.ai/api/v1"
+        second_client.api_key = "test-openrouter-token"
+
+        with patch(
+            "agent.auxiliary_client.resolve_provider_client",
+            side_effect=[(first_client, None), (second_client, None)],
+        ):
+            assert agent._try_activate_fallback() is True
+            assert agent.reasoning_config == {"enabled": True, "effort": "xhigh"}
+            assert agent._try_activate_fallback() is True
+
+        assert agent.reasoning_config == {"enabled": False}
+
 
 def test_aiagent_uses_copilot_acp_client():
     with (

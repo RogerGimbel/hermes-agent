@@ -1129,6 +1129,41 @@ def try_activate_fallback(agent, reason: "FailoverReason | None" = None) -> bool
 
         old_model = agent.model
 
+        # Fallbacks can require a different reasoning policy from the primary
+        # model (for example, a no-thinking local model with an xhigh Codex
+        # fallback). An omitted value restores the primary policy rather than
+        # leaking a previous fallback's override into later chain entries.
+        _primary_reasoning = getattr(
+            agent,
+            "_primary_reasoning_config",
+            getattr(agent, "reasoning_config", None),
+        )
+        if "reasoning_effort" in fb:
+            from hermes_constants import parse_reasoning_effort
+
+            _fallback_effort = str(fb.get("reasoning_effort") or "").strip()
+            _fallback_reasoning = parse_reasoning_effort(_fallback_effort)
+            if _fallback_effort and _fallback_reasoning is None:
+                logger.warning(
+                    "Fallback %s/%s has invalid reasoning_effort=%r; "
+                    "restoring the primary reasoning policy",
+                    fb_provider,
+                    fb_model,
+                    _fallback_effort,
+                )
+                _fallback_reasoning = _primary_reasoning
+            agent.reasoning_config = (
+                dict(_fallback_reasoning)
+                if isinstance(_fallback_reasoning, dict)
+                else _fallback_reasoning
+            )
+        else:
+            agent.reasoning_config = (
+                dict(_primary_reasoning)
+                if isinstance(_primary_reasoning, dict)
+                else _primary_reasoning
+            )
+
         # Clear the per-config context_length override so the fallback
         # model's actual context window is resolved instead of inheriting
         # the stale value from the previous model.  See #22387.

@@ -201,6 +201,29 @@ class TestRestorePrimaryRuntime:
 
         assert agent._use_prompt_caching == original_caching
 
+    def test_restores_primary_reasoning_after_fallback_override(self):
+        agent = _make_agent(
+            fallback_model={
+                "provider": "openrouter",
+                "model": "openai/gpt-5.6-sol",
+                "reasoning_effort": "xhigh",
+            },
+        )
+        setattr(agent, "reasoning_config", {"enabled": False})
+        setattr(agent, "_primary_reasoning_config", {"enabled": False})
+        mock_client = _mock_resolve()
+        with patch(
+            "agent.auxiliary_client.resolve_provider_client",
+            return_value=(mock_client, None),
+        ):
+            assert agent._try_activate_fallback() is True
+        assert getattr(agent, "reasoning_config") == {"enabled": True, "effort": "xhigh"}
+
+        with patch("run_agent.OpenAI", return_value=MagicMock()):
+            assert agent._restore_primary_runtime() is True
+
+        assert getattr(agent, "reasoning_config") == {"enabled": False}
+
     def test_restore_survives_exception(self):
         """If client rebuild fails, the method returns False gracefully."""
         agent = _make_agent()

@@ -914,6 +914,12 @@ def restore_primary_runtime(agent) -> bool:
         agent.api_key = rt["api_key"]
         agent._client_kwargs = dict(rt["client_kwargs"])
         agent._use_prompt_caching = rt["use_prompt_caching"]
+        _primary_reasoning = getattr(agent, "_primary_reasoning_config", None)
+        agent.reasoning_config = (
+            dict(_primary_reasoning)
+            if isinstance(_primary_reasoning, dict)
+            else _primary_reasoning
+        )
         # Default to native layout when the restored snapshot predates the
         # native-vs-proxy split (older sessions saved before this PR).
         agent._use_native_cache_layout = rt.get(

@@ -456,6 +456,11 @@ def init_agent(
     # Model response configuration
     agent.max_tokens = max_tokens  # None = use model default
     agent.reasoning_config = reasoning_config  # None = use default (medium for OpenRouter)
+    # Keep the primary model's reasoning policy so fallback entries can either
+    # override it explicitly or restore it when advancing through the chain.
+    agent._primary_reasoning_config = (
+        dict(reasoning_config) if isinstance(reasoning_config, dict) else reasoning_config
+    )
     agent.service_tier = service_tier
     agent.request_overrides = dict(request_overrides or {})
     agent.prefill_messages = prefill_messages or []  # Prefilled conversation turns
